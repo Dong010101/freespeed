@@ -1,5 +1,5 @@
 {
-  "forcebench_run": "../../ForceBenchWeb/configs/runs/polish_curve_pi05.yaml",
+  "forcebench_run": "../../ForceBenchWeb/configs/runs/polish_curve_v4_pi05.yaml",
   "method": "freespeed",
   "rate": 1.0,
   "algorithm": {

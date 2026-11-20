@@ -69,11 +69,11 @@ async def run(args):
     task = document.get("task", args.task)
     if task != args.task:
         raise ValueError("--task and FreeSpeed config do not match")
-    run_name = {"flip": "flipping_pi05.yaml", "polish": "polish_curve_pi05.yaml"}[task]
+    run_name = {"flip": "flipping_pi05.yaml", "polish": "polish_curve_v4_pi05.yaml"}[task]
     run_path = (args.run_config or (args.forcebench_root / "configs/runs" / run_name
                 if args.forcebench_root else (config_path.parent / document["forcebench_run"]).resolve()))
     resolved = load_run_configuration(run_path)
-    if resolved.layers["task"]["name"] != {"flip": "flipping", "polish": "polish_curve"}[task]:
+    if resolved.layers["task"]["name"] != {"flip": "flipping", "polish": "polish_curve_v4"}[task]:
         raise ValueError("ForceBench configuration does not match --task")
     resolved.layers["baseline"].setdefault("visualizer", {})["enabled"] = False
     resolved.layers["execution"]["dropout"].update(enabled=False, type="none")
