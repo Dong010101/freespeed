@@ -138,6 +138,23 @@ def test_nonunit_time_scale_is_rejected(tmp_path, resolved):
         make_runner(tmp_path, resolved, profile=ExecutionProfile(trajectory_time_scale=2))
 
 
+def test_state_sampler_keeps_recording_during_observation_wait(tmp_path, resolved):
+    samples = []
+    class SlowCameras(Cameras):
+        reads = 0
+        async def read(self):
+            self.reads += 1
+            if self.reads == 2:
+                before = len(samples)
+                await asyncio.sleep(.08)
+                assert len(samples) > before + 3
+            return await super().read()
+    runner = make_runner(tmp_path, resolved, camera_hub=SlowCameras(),
+                         state_recorder_hook=lambda state: samples.append(state))
+    asyncio.run(runner.run(cycles=1))
+    assert samples and runner.robot.safely_stopped
+
+
 def test_real_openpi_wire_protocol_on_loopback_only(tmp_path, resolved):
     received = []
     async def scenario():

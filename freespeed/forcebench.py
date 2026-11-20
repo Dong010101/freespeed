@@ -19,6 +19,7 @@ from scipy.spatial.transform import Rotation
 from forcebench.runner.adapters import ActionAdapter, ActionWaypoint, ObservationAdapter
 from forcebench.runner.execution import MotionExecutor, ScheduledPose, quaternion_slerp
 from forcebench.runner.lifecycle import (
+    StandardRunner, RunnerResult, _HookDispatcher,
     _oldest_observation_timestamp,
     _reject_stale_observation,
     _validate_policy_waypoints,
@@ -32,7 +33,12 @@ from .pose import process_absolute
 async def invoke(function, *args):
     if inspect.iscoroutinefunction(function):
         return await function(*args)
-    result = await asyncio.to_thread(function, *args)
+    task = asyncio.create_task(asyncio.to_thread(function, *args))
+    try:
+        result = await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await task
+        raise
     return await result if inspect.isawaitable(result) else result
 
 
@@ -79,12 +85,18 @@ def interpolate_waypoints(state, waypoints, *, waypoint_hz, control_hz):
     return scheduled
 
 
-class FreeSpeedRunner:
+class FreeSpeedRunner(StandardRunner):
     """Runner for already positioned hardware; does not home or reset a scene."""
 
     def __init__(self, *, robot, camera_hub, transport, profile, policy_config,
                  processor=None, rate=1.0, method="freespeed", rate_provider=None,
-                 output_dir, inference_timeout=30.0, max_lateness=0.1):
+                 output_dir, inference_timeout=30.0, max_lateness=0.1,
+                 recorder_hook=None, state_recorder_hook=None, policy_action_recorder_hook=None,
+                 managed_mode=False):
+        super().__init__(robot=robot, camera_hub=camera_hub, transport=transport,
+                         profile=profile, config=policy_config, recorder_hook=recorder_hook,
+                         state_recorder_hook=state_recorder_hook,
+                         policy_action_recorder_hook=policy_action_recorder_hook)
         if profile.action_control_mode != "position":
             raise ValueError("this adapter supports absolute Cartesian position policies only")
         if not math.isclose(profile.trajectory_time_scale, 1.0):
@@ -109,6 +121,20 @@ class FreeSpeedRunner:
         self._log = None
         self._inference = None
         self.command_count = 0
+        self.managed_mode = managed_mode
+        self.trial = None
+
+    @classmethod
+    def from_standard(cls, runner, *, output_dir, **kwargs):
+        return cls(robot=runner.robot, camera_hub=runner.camera_hub, transport=runner.transport,
+                   profile=runner.profile, policy_config=runner.config, output_dir=output_dir,
+                   recorder_hook=runner.recorder_hook, state_recorder_hook=runner.state_recorder_hook,
+                   policy_action_recorder_hook=runner.policy_action_recorder_hook,
+                   managed_mode=True, **kwargs)
+
+    async def robot_call(self, name, *args):
+        async with self._robot_lock:
+            return await invoke(getattr(self.robot, name), *args)
 
     def event(self, kind, **values):
         if self._log is not None:
@@ -116,9 +142,12 @@ class FreeSpeedRunner:
                                         **values}, default=json_value, allow_nan=False) + "\n")
 
     async def command(self, executor, pose, *, phase, cycle):
+        if self._sampler is not None and self._sampler.done():
+            self._sampler.result()
+            raise RuntimeError("state sampling stopped unexpectedly")
         await executor.execute_pose(pose)
         self.command_count += 1
-        state = await invoke(self.robot.get_state)
+        state = await self.robot_call("get_state")
         self.event("command", phase=phase, cycle=cycle, offset_s=pose.offset,
                    commanded_xyz=pose.position, commanded_xyzw=pose.quaternion,
                    extras=pose.extras, actual_xyz=state.position,
@@ -138,16 +167,22 @@ class FreeSpeedRunner:
         self._inference = None
         return result, time.monotonic() - started
 
-    async def run(self, *, cycles):
-        if type(cycles) is not int or cycles < 1:
+    async def run(self, *, cycles=None, max_planner_steps=None):
+        cycles = cycles if cycles is not None else max_planner_steps
+        if cycles is not None and (type(cycles) is not int or cycles < 1):
             raise ValueError("cycles must be a positive integer")
-        self.output_dir.mkdir(parents=True, exist_ok=False)
+        self.output_dir.mkdir(parents=True, exist_ok=self.managed_mode)
         self.output_created = True
-        self._log = (self.output_dir / "events.jsonl").open("w", buffering=65536)
+        self._log = (self.output_dir / "events.jsonl").open("x", buffering=65536)
         started = time.monotonic()
+        started_wall = time.time()
         completed, waypoint_count = 0, 0
         status, error = "failed", None
-        robot_touched = camera_touched = False
+        robot_touched, camera_touched = self._robot_prestarted, self._camera_prestarted
+        self._robot_lock = asyncio.Lock()
+        self._sampler = None
+        hooks = _HookDispatcher()
+        hooks.start()
         try:
             self.event("configuration", method=self.method, rate=self.rate,
                        processor=asdict(self.processor.config),
@@ -155,31 +190,74 @@ class FreeSpeedRunner:
                        effective_profile=asdict(self.profile), policy_config=self.policy_config,
                        timing="hold-infer-execute-full-variable-chunk",
                        inference_hz_ignored=True)
-            capabilities = await self.transport.connect()
+            capabilities = self._preflight_capabilities
+            if capabilities is None:
+                capabilities = await self.transport.connect()
+                accepted = await self.transport.configure(self.policy_config)
+            else:
+                accepted = self._preflight_config or self.policy_config
             self.event("server", metadata=getattr(self.transport, "server_metadata", {}),
                        endpoint=getattr(self.transport, "url", None))
-            accepted = await self.transport.configure(self.policy_config)
             observation_adapter = ObservationAdapter(protocol=capabilities, runner=accepted)
             action_adapter = ActionAdapter(protocol=capabilities, runner=accepted)
             if action_adapter.control_mode != "position":
                 raise ValueError("policy must output absolute position targets")
-            camera_touched = True
-            await invoke(self.camera_hub.start)
+            if not camera_touched:
+                camera_touched = True
+                await invoke(self.camera_hub.start)
             # Check cameras before configuring/enabling robot hardware.
             await invoke(self.camera_hub.read)
-            robot_touched = True
-            await invoke(self.robot.configure, self.profile)
-            await invoke(self.robot.start)
-            await invoke(self.robot.connect_gripper)
-            if self.profile.ft_zero_before_trial:
-                await invoke(self.robot.zero_ft_sensor)
-                # Sensor zeroing may change the device control mode.
-                await invoke(self.robot.configure, self.profile)
-            executor = MotionExecutor(self.robot, self.profile)
-            for cycle in range(cycles):
+            if not robot_touched:
+                robot_touched = True
+                await self.robot_call("configure", self.profile)
+                await self.robot_call("start")
+                await self.robot_call("connect_gripper")
+                if self.profile.ft_zero_before_trial:
+                    await self.robot_call("zero_ft_sensor")
+                    await self.robot_call("configure", self.profile)
+
+            first_state = asyncio.Event()
+            async def sample_states():
+                period = 1 / (self.profile.state_sample_hz or self.profile.control_hz)
+                while True:
+                    state = await self.robot_call("get_state")
+                    if self.state_recorder_hook:
+                        hooks.submit(self.state_recorder_hook, state)
+                    first_state.set()
+                    await asyncio.sleep(period)
+
+            self._sampler = asyncio.create_task(sample_states())
+            first_wait = asyncio.create_task(first_state.wait())
+            try:
+                done, _ = await asyncio.wait((self._sampler, first_wait), timeout=self.inference_timeout,
+                                            return_when=asyncio.FIRST_COMPLETED)
+                if self._sampler in done:
+                    self._sampler.result()
+                if not first_state.is_set():
+                    raise TimeoutError("robot did not provide an initial state")
+            finally:
+                first_wait.cancel()
+                await asyncio.gather(first_wait, return_exceptions=True)
+
+            owner = self
+            class DriverProxy:
+                async def command_pose(self, *args):
+                    return await owner.robot_call("command_pose", *args)
+
+            def record_control(pose, measured):
+                if self.recorder_hook:
+                    pose = replace(pose, extras={**pose.extras, "_recorded_monotonic_s": time.monotonic(),
+                                                 "_recorded_wall_s": time.time()})
+                    hooks.submit(self.recorder_hook, pose, measured)
+
+            executor = MotionExecutor(DriverProxy(), self.profile, recorder_hook=record_control)
+            if self.trial is not None:
+                self.trial.start()
+            cycle = 0
+            while cycles is None or cycle < cycles:
                 rate = paper_rate(self.rate_provider() if self.rate_provider else self.rate)
                 frames = await invoke(self.camera_hub.read)
-                state = await invoke(self.robot.get_state)
+                state = await self.robot_call("get_state")
                 observation = observation_adapter.adapt(state.as_mapping(), frames,
                                                         runtime={"planner_step": cycle})
                 observed_at = _oldest_observation_timestamp(state, frames)
@@ -189,6 +267,10 @@ class FreeSpeedRunner:
                 _reject_stale_observation(observed_at, limit_s=self.profile.max_observation_age_s,
                                           context="FreeSpeed completed inference")
                 predicted = action_adapter.adapt(raw)
+                if self.policy_action_recorder_hook:
+                    hooks.submit(self.policy_action_recorder_hook, raw, predicted,
+                                 {"infer_latency_ms": latency * 1000, "recorded_monotonic_s": time.monotonic(),
+                                  "recorded_wall_s": time.time()})
                 if any(set(point.extras) - {"gripper"} for point in predicted):
                     raise ValueError("only xyz/rotation/gripper actions are supported")
                 if any("gripper" not in point.extras for point in predicted):
@@ -204,7 +286,7 @@ class FreeSpeedRunner:
                                                     rate, method=self.method)
                 waypoints = [ActionWaypoint(row[:3], Rotation.from_rotvec(row[3:6]).as_quat(),
                                              {"gripper": float(row[6])}) for row in targets]
-                current = await invoke(self.robot.get_state)
+                current = await self.robot_call("get_state")
                 _validate_policy_waypoints(self.profile, current.position, current.quaternion, waypoints)
                 schedule = interpolate_waypoints(current, waypoints,
                     waypoint_hz=self.profile.action_waypoint_hz, control_hz=self.profile.control_hz)
@@ -225,17 +307,23 @@ class FreeSpeedRunner:
                     await self.command(executor, pose, phase="execute", cycle=cycle)
                 waypoint_count += len(waypoints)
                 completed += 1
+                cycle += 1
                 self._log.flush()
             status = "completed"
         except BaseException as exc:
             error = f"{type(exc).__name__}: {exc}"
-            self.event("error", detail=error)
+            status = "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
+            self.event("cancelled" if isinstance(exc, asyncio.CancelledError) else "error", detail=error)
             raise
         finally:
             if self._inference is not None:
                 self._inference.cancel()
                 await asyncio.gather(self._inference, return_exceptions=True)
                 self._inference = None
+            if self._sampler is not None:
+                self._sampler.cancel()
+                await asyncio.gather(self._sampler, return_exceptions=True)
+                self._sampler = None
             cleanup_errors = []
             cleanup = []
             if robot_touched:
@@ -248,6 +336,10 @@ class FreeSpeedRunner:
                     await invoke(function)
                 except Exception as exc:
                     cleanup_errors.append(f"{function.__name__}: {exc}")
+            try:
+                await hooks.close()
+            except BaseException as exc:
+                cleanup_errors.append(f"recorders: {exc}")
             if cleanup_errors:
                 status = "failed"
             summary = {"status": status, "error": error, "completed_cycles": completed,
@@ -259,9 +351,9 @@ class FreeSpeedRunner:
             self._log.close()
             self._log = None
             (self.output_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-            if cleanup_errors and error is None:
+            if cleanup_errors:
                 raise RuntimeError("cleanup failed: " + "; ".join(cleanup_errors))
-        return summary
+        return RunnerResult(completed, self.command_count, started_wall, time.time()) if self.managed_mode else summary
 
 
 class MockPolicyTransport:

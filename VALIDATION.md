@@ -18,3 +18,17 @@
 本次未运行真实 π0.5 checkpoint 推理、未连接机器人/相机、未测量实际任务成功率或加速比。本机所用环境没有 easyrobot / flexivrdk / pyrealsense2；真实设备部分需在已有控制环境中运行。
 
 模拟日志位于 `artifacts/`；该目录被 `.gitignore` 忽略。自动化测试日志使用 pytest 临时目录。所有 `task_success` 均未填入推断值。
+
+
+## 2026-11-20：flip / polish 统一真机入口
+
+本次只执行 CPU/模拟验证，没有打开真实机器人/相机，没有加载 checkpoint 参数到 GPU，也未进行硬件标定。
+
+- 两个任务的真实 OpenPI 训练配置、TCP 输入/输出变换和 checkpoint 自带 norm_stats 经 `pts.server --inspect` 检查通过；只在进程内补充元数据，共享训练源码与 checkpoint 未改动。
+- FreeSpeed / flip：2 秒模拟超时试次，结果 timeout / false，349 条状态、200 条控制/策略记录，global/wrist 视频均正常生成。
+- PTS / polish：2 秒模拟超时试次，结果 timeout / false，347 条状态、254 条控制/策略记录，双相机视频正常生成。
+- FreeSpeed / polish：通过真实 CLI 发成功停止信号，2.568 秒后停止，452 条状态、255 条控制/策略记录；双相机各 78 帧采集记录。
+- PTS / flip：通过真实 CLI 发成功停止信号，2.996 秒后停止，521 条状态、381 条控制/策略记录；global/wrist 各 87 帧采集记录。首次使用硬件同步容差的 mock 因初始化抖动被拒绝；随后只调整默认模拟模式容差，硬件限制未放宽。
+- 上述 HDF5 的 complete 标志、时间戳顺序、位姿/力/原始预测字段及视频 manifest 已核验。成功信号仅为模拟接口测试，不代表实际任务成功。
+- 成功试次经统一 exporter 导出 CSV，再经 metrics 汇总；按 task/mode/method 分组。超时、待评分、重复试次、旧控制 token、清理失败和取消在自动化测试中覆盖。
+- 自动化测试：FreeSpeed 42 项通过。
