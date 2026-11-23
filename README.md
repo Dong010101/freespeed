@@ -1,5 +1,16 @@
 # FreeSpeed：冻结 OpenPI 策略的动作后处理
 
+本机新增原生 LIBERO / 公开 π₀.₅ 的 1× 起步验证入口，复用现有 `openpi` conda 环境，
+与 PTS 共用数值依赖和公开权重。运行步骤、增量动作约定和结果记录见
+[LIBERO_BASELINE.md](docs/LIBERO_BASELINE.md)。下面保留原 Flexiv 迁移复现的说明和历史验证记录。
+
+当前使用 [缩小版开发预实验](docs/LIBERO_DEVELOPMENT.md)：40 任务 ×5 回合 ×8 条件，共 1,600 回合，实测选择 1/2/4 路并行。
+
+2026-11-19 已加入 [跨重启一致性修复](docs/LIBERO_RESTART.md)：固定 GPU 编译参数、启动预测核验和推理前精确图像重采集；新版结果单独保留。
+
+历史 40 任务、每条件 50 回合的大矩阵说明见 [LIBERO_MAIN.md](docs/LIBERO_MAIN.md)：
+18 个预设条件、原生控制器、配对统计、逐回合断点续跑。
+
 基于论文 arXiv:2610.05734v1 的独立实现，支持 Flexiv 的原始 π0.5 flip / polish 15 Hz checkpoint。权重和原策略后处理保持不变。
 
 ## Flip / polish 真机试次
