@@ -2,26 +2,34 @@
 
 import argparse
 import asyncio
-from dataclasses import asdict, replace
 import importlib.util
 import json
 import math
 import os
-from pathlib import Path
 import time
+from dataclasses import asdict, replace
+from pathlib import Path
 
 import numpy as np
-
-from _bootstrap import PROJECT, WORKSPACE
+from _bootstrap import PROJECT
 from forcebench.config import load_run_configuration
 from forcebench.orchestrator.runtime import build_standardized_runtime
 from forcebench.runner.adapters import ActionAdapter, ObservationAdapter
 from forcebench.runner.execution import MockRobotDriver, RobotState
 from forcebench.runner.transport import OpenPIWebSocketPolicyClient
+
 from freespeed.core import FreeSpeed, FreeSpeedConfig, paper_rate
 from freespeed.forcebench import FreeSpeedRunner, MockPolicyTransport
-from freespeed.trial import (Trial, add_trial_arguments, atomic_json, install_interrupt,
-                            remove_interrupt, session_name, supervise)
+from freespeed.model import check_model
+from freespeed.trial import (
+    Trial,
+    add_trial_arguments,
+    atomic_json,
+    install_interrupt,
+    remove_interrupt,
+    session_name,
+    supervise,
+)
 
 
 class FreshMockRobot(MockRobotDriver):
@@ -34,20 +42,9 @@ class FreshMockRobot(MockRobotDriver):
             self.state = replace(self.state, extras={**self.state.extras, "gripper_state": extras["gripper"]})
 
 
-def check_model(metadata, task, hz):
-    if metadata.get("task") != task:
-        raise ValueError(f"model server task must match {task}; use the verified PTS server with stochastic_10_step")
-    if "absolute_tcp_pose" not in metadata.get("action", ""):
-        raise ValueError("model server must declare absolute TCP/axis-angle actions")
-    if not math.isclose(float(metadata.get("control_frequency_hz", 0)), hz):
-        raise ValueError("model control_frequency_hz must match the task")
-    if metadata.get("pts", {}).get("num_steps", 10) != 10:
-        raise ValueError("FreeSpeed comparisons require the original 10-step decoder")
-
-
-async def warmup(managed, task, timeout):
+async def warmup(managed, task, timeout, train_config=None):
     capabilities = await managed.transport.connect()
-    check_model(managed.transport.server_metadata, task, managed.profile.action_waypoint_hz)
+    check_model(managed.transport.server_metadata, task, managed.profile.action_waypoint_hz, train_config)
     accepted = await managed.transport.configure(managed.policy_config)
     frames = {str(c["name"]): {"image": np.zeros((224, 224, 3), np.uint8)}
               for c in managed.resolved.layers["platform"]["cameras"]}
@@ -73,6 +70,9 @@ async def run(args):
     run_path = (args.run_config or (args.forcebench_root / "configs/runs" / run_name
                 if args.forcebench_root else (config_path.parent / document["forcebench_run"]).resolve()))
     resolved = load_run_configuration(run_path)
+    if args.setup_id < 0:
+        raise ValueError("setup_id must be nonnegative")
+    resolved = replace(resolved, setup_idx=args.setup_id)
     if resolved.layers["task"]["name"] != {"flip": "flipping", "polish": "polish_curve_v4"}[task]:
         raise ValueError("ForceBench configuration does not match --task")
     resolved.layers["baseline"].setdefault("visualizer", {})["enabled"] = False
@@ -91,6 +91,7 @@ async def run(args):
         raise ValueError("flip/polish checkpoints require 15 Hz actions")
     endpoint = args.server_url or resolved.layers["baseline"]["transport"]["endpoint"]
     report = {"task": task, "method": method, "rate": rate, "algorithm": asdict(config),
+              "train_config": document["train_config"], "model": document.get("model"),
               "profile": asdict(profile), "forcebench_run": str(run_path), "server_url": endpoint,
               "duration_s": args.duration, "mode": args.mode, "debug_cycles": args.cycles}
     print(json.dumps(report, indent=2), flush=True)
@@ -104,7 +105,8 @@ async def run(args):
     if args.mode == "mock":
         transport = MockPolicyTransport(resolved.policy_protocol_config(), latency=args.mock_latency)
         transport.server_metadata = {"task": task, "control_frequency_hz": 15,
-                                     "action": "absolute_tcp_pose_and_gripper[7]", "synthetic": True}
+                                     "action": "absolute_tcp_pose_and_gripper[7]", "synthetic": True,
+                                     "pts": {"config": document["train_config"], "num_steps": 10}}
     else:
         transport = OpenPIWebSocketPolicyClient(endpoint, capabilities=resolved.policy_protocol_config(),
                                                timeout=args.warmup_timeout)
@@ -132,7 +134,7 @@ async def run(args):
             max_lateness=document.get("max_control_lateness_s", 0.1))
         atomic_json(managed.artifact_dir / "launch.json", report)
         atomic_json(managed.artifact_dir / "freespeed_config.json", document)
-        await warmup(managed, task, args.warmup_timeout)
+        await warmup(managed, task, args.warmup_timeout, document["train_config"])
         transport.timeout = document.get("inference_timeout_s", 30)
         if stop.is_set():
             trial.finish("aborted", "operator_interrupt_before_ready")

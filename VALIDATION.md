@@ -1,5 +1,14 @@
 # 本地验证记录
 
+## 2026-11-20：flip 原始权重与复现入口
+
+- 最初误选的旧 `flip_fp2_v3_selected/pi05/99999` 已不再被任何入口引用。
+  后续发现并使用专用 `fixed_15hz/49999`：
+  `/home/noematrix/data/forcebench_datasets/checkpoints/flip_fp2_v3_selected/pi0.5/pi05_flexiv_1arm_2cam_flip_fp2_v3_selected_fixed_15hz/flip_fp2_v3_selected_fixed_15hz/49999`。
+- 新增训练配置/decoder 握手校验、冻结模型服务入口和任务配置测试。
+- 当前 M-VELA 客户端环境运行 46 项自动化测试；flip 2 秒完整 mock 试次正常超时并清理。
+- 当前可访问环境没有 OpenPI/JAX 推理运行时，未加载权重到 GPU、未做真实模型推理或真机验证。
+
 日期：2026-11-16。目录：`/home/shidong/code/FreeSpeed`。
 
 使用已有 `/home/shidong/code/openpi/.venv/bin/python`，Python 3.11.15，NumPy 1.26.4，SciPy 1.15.3，websockets 15.0.1。没有创建环境或安装/升级依赖。

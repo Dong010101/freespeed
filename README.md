@@ -13,6 +13,9 @@
 
 基于论文 arXiv:2610.05734v1 的独立实现，支持 Flexiv 的原始 π0.5 flip / polish 15 Hz checkpoint。权重和原策略后处理保持不变。
 
+完整模型身份、专用 flip checkpoint 和复现步骤见 [复现协议](docs/REPRODUCTION.md)。
+与 PTS/M-VELA 对齐的 25 场景评测见 [flip25 对照设计](docs/FLIP_EVALUATION.md)。
+
 ## Flip / polish 真机试次
 
 **默认任务已改为 flip。完整部署、模型服务、成功停止、评分和数据导出见 [真机操作说明](docs/REAL_ROBOT.md)。**

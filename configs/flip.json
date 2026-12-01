@@ -11,5 +11,12 @@
   "max_policy_step_m": 0.035,
   "max_policy_step_rad": 0.06,
   "max_control_lateness_s": 0.1,
-  "task": "flip"
+  "task": "flip",
+  "train_config": "pi05_flexiv_1arm_2cam_flip_fp2_v3_selected_fixed_15hz",
+  "model": {
+    "train_config": "pi05_flexiv_1arm_2cam_flip_fp2_v3_selected_fixed_15hz",
+    "checkpoint": "/home/noematrix/data/forcebench_datasets/checkpoints/flip_fp2_v3_selected/pi0.5/pi05_flexiv_1arm_2cam_flip_fp2_v3_selected_fixed_15hz/flip_fp2_v3_selected_fixed_15hz/49999",
+    "decoder": "stochastic_10_step",
+    "training": "dedicated_flip_non_rtc_50k"
+  }
 }

@@ -27,7 +27,7 @@ ForceBench 不在同级时分别设置 `FREESPEED_FORCEBENCH_ROOT` / `PTS_FORCEB
 | flip | `pi05_flexiv_1arm_2cam_flip_fp2_v3_selected_fixed_15hz` | `assets/magikonki/flip_fp2_v3_selected_fixed_15hz/` |
 | polish | `pi05_flexiv_1arm_2cam_polish_curve_v4_15hz` | `assets/magikonki/polish_curve_v4_15hz/` |
 
-两者均为原始 π0.5 单任务 checkpoint `49999`，不是 RLT/FP2 权重。接口为双相机 RGB + 7D xyz/轴角/夹爪状态，模型输出经原逆变换恢复为 50×7 绝对 TCP/夹爪目标，训练动作时基 15 Hz。
+flip 和 polish 均使用原始 π0.5 单任务 checkpoint `49999`，不是 RLT/FP2 或联合训练权重。接口为双相机 RGB + 7D xyz/轴角/夹爪状态，模型输出经原逆变换恢复为 50×7 绝对 TCP/夹爪目标，训练动作时基 15 Hz。
 
 服务入口核对训练数据类、repo_id、原始 Delta/Absolute TCP 变换、50×32 模型维度和 checkpoint 内的任务统计。仅对这两个已知配置在内存中补充 task、action、control_frequency_hz；未知配置不会被自动假设成 TCP。不会改写训练配置、checkpoint 或共享 OpenPI 源码。
 
@@ -40,7 +40,7 @@ cd /path/to/workspace/PTS
 export PTS_OPENPI_ROOT=/path/to/matching/openpi
 export PTS_PYTHON=/path/to/inference/environment/bin/python
 export OPENPI_DATA_HOME=/path/to/openpi/cache
-export TASK_CKPT=/path/to/flip_checkpoint/49999
+export TASK_CKPT=/home/noematrix/data/forcebench_datasets/checkpoints/flip_fp2_v3_selected/pi0.5/pi05_flexiv_1arm_2cam_flip_fp2_v3_selected_fixed_15hz/flip_fp2_v3_selected_fixed_15hz/49999
 
 # 只核验配置、变换和统计，不加载模型权重，不连接机器人。
 bash scripts/python.sh -m pts.server --task flip --checkpoint "$TASK_CKPT" --inspect
@@ -48,6 +48,10 @@ bash scripts/python.sh -m pts.server --task flip --checkpoint "$TASK_CKPT" --ins
 # FreeSpeed / Sync-1x 使用原 10 步解码。
 bash scripts/python.sh -m pts.server --task flip --checkpoint "$TASK_CKPT" \
   --decoder stochastic_10_step --port 8025
+
+# FreeSpeed 也可从自身目录启动同一个十步冻结策略服务。
+cd /path/to/workspace/freespeed
+python scripts/serve_policy.py --task flip --checkpoint "$TASK_CKPT" --port 8025
 ```
 
 运行 PTS 主方法时，将服务端解码改为 `--decoder zero_noise_one_step`。运行 polish 时，同时将 `--task` 和 `TASK_CKPT` 改成 polish 对应项。客户端会在 ready pose 之前检查服务端 task、频率和解码器，任务混用会报错。FreeSpeed 可直接连接这个 10 步服务；控制机不需要导入 PTS 包。

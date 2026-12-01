@@ -77,3 +77,9 @@
 扫描范围为本机可访问的挂载目录。`/home/shirun` 权限拒绝，`/mnt/data` 报 Transport endpoint is not connected；未尝试绕过权限或修复挂载。其他服务器和不可访问挂载上的模型不在此次确认范围内。
 
 shirun 的目标 checkpoint、训练日志与多任务目录已完成核对；对 `/mnt/work`、`/mnt/model` 的补充全盘目录遍历出现长时间文件系统等待后停止，因此本报告不是全服务器的穷尽清单。
+
+# 2026-11-20 更正
+
+当时遗漏了本机已有的专用 flip checkpoint：
+`/home/noematrix/data/forcebench_datasets/checkpoints/flip_fp2_v3_selected/pi0.5/pi05_flexiv_1arm_2cam_flip_fp2_v3_selected_fixed_15hz/flip_fp2_v3_selected_fixed_15hz/49999`。
+当前复现入口使用该目录，不使用旧 `flip_fp2_v3_selected/pi05/99999`。
